@@ -1,90 +1,65 @@
-import numpy as np
+"""Detect lanes in a video and show them live with an FPS counter.
+
+Usage:
+    python Lanes_Video.py                 # runs on test2.mp4
+    python Lanes_Video.py my_drive.mp4    # runs on your own video
+    python Lanes_Video.py --benchmark     # no window, prints speed and coverage
+
+Press q to quit the window.
+"""
+import sys
+import time
+from pathlib import Path
+
 import cv2
-import os
 
-# Change directory
-os.chdir('D:/Internships/Pinnacle Labs/Data Science/Lane Detection')
+from lane_detection import LaneTracker
 
-
-# Convert slope-intercept line to pixel points
-def make_points(lane_image, line):
-    slope, intercept = line
-    y1 = int(lane_image.shape[0])
-    y2 = int(y1 * 3 / 5)
-    x1 = int((y1 - intercept) / slope)
-    x2 = int((y2 - intercept) / slope)
-    return [x1, y1, x2, y2]
+HERE = Path(__file__).resolve().parent
 
 
-# Average left/right lane lines
-def average_slope_intercept(lane_image, lines):
-    left_fit = []
-    right_fit = []
-    if lines is None:
-        return None
-    for line in lines:
-        for x1, y1, x2, y2 in line:
-            fit = np.polyfit((x1, x2), (y1, y2), 1)
-            slope, intercept = fit
-            if slope < 0:
-                left_fit.append((slope, intercept))
-            else:
-                right_fit.append((slope, intercept))
+def main():
+    args = [a for a in sys.argv[1:] if a != "--benchmark"]
+    benchmark = "--benchmark" in sys.argv
+    video = Path(args[0]) if args else HERE / "test2.mp4"
 
-    if not left_fit or not right_fit:
-        return None
+    cap = cv2.VideoCapture(str(video))
+    if not cap.isOpened():
+        sys.exit(f"Could not open video: {video}")
 
-    left_avg = np.average(left_fit, axis=0)
-    right_avg = np.average(right_fit, axis=0)
-    left_line = make_points(lane_image, left_avg)
-    right_line = make_points(lane_image, right_avg)
-    return [left_line, right_line]
+    tracker = LaneTracker()
+    frames = both_lanes = 0
+    start = time.perf_counter()
+    fps = 0.0
 
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        t0 = time.perf_counter()
+        result, lanes_drawn = tracker.process(frame)
+        frames += 1
+        both_lanes += lanes_drawn == 2
+        # Smoothed processing speed (excludes video decoding and display).
+        fps = 0.9 * fps + 0.1 / max(time.perf_counter() - t0, 1e-6)
 
-# Canny edge detection
-def canny(lane_image):
-    gray = cv2.cvtColor(lane_image, cv2.COLOR_RGB2GRAY)
-    blur = cv2.GaussianBlur(gray, (5, 5), 0)
-    return cv2.Canny(blur, 50, 150)
+        if benchmark:
+            continue
+        cv2.putText(result, f"{fps:.0f} FPS", (20, 40),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 255), 2)
+        cv2.imshow("Lane Detection - Video", result)
+        if cv2.waitKey(1) & 0xFF == ord("q"):
+            break
 
+    cap.release()
+    cv2.destroyAllWindows()
 
-# Draw lines on a blank image
-def display_lines(lane_image, lines):
-    line_image = np.zeros_like(lane_image)
-    if lines is not None:
-        for x1, y1, x2, y2 in lines:
-            cv2.line(line_image, (x1, y1), (x2, y2), (255, 0, 0), 10)
-    return line_image
-
-
-# Define region of interest
-def region_of_interest(lane_image):
-    height = lane_image.shape[0]
-    polygons = np.array([[(200, height), (1100, height), (550, 250)]])
-    mask = np.zeros_like(lane_image)
-    cv2.fillPoly(mask, polygons, 255)
-    return cv2.bitwise_and(lane_image, mask)
+    elapsed = time.perf_counter() - start
+    if frames:
+        print(f"{frames} frames in {elapsed:.1f} s "
+              f"({frames / elapsed:.0f} FPS end to end); "
+              f"both lanes drawn on {100 * both_lanes / frames:.1f}% of frames")
 
 
-# Load video
-cap = cv2.VideoCapture("test2.mp4")
-
-while cap.isOpened():
-    ret, frame = cap.read()
-    if not ret:
-        break
-
-    canny_image = canny(frame)
-    cropped_canny = region_of_interest(canny_image)
-    lines = cv2.HoughLinesP(cropped_canny, 2, np.pi/180, 100,
-                            np.array([]), minLineLength=40, maxLineGap=5)
-    averaged_lines = average_slope_intercept(frame, lines)
-    line_image = display_lines(frame, averaged_lines)
-    combo_image = cv2.addWeighted(frame, 0.8, line_image, 1, 1)
-
-    cv2.imshow("Lane Detection - Video", combo_image)
-    if cv2.waitKey(1) & 0xFF == ord('q'):
-        break
-
-cap.release()
-cv2.destroyAllWindows()
+if __name__ == "__main__":
+    main()
